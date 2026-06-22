@@ -5977,7 +5977,7 @@ open class Terminal {
         guard let lineMap = buildGhosttyImplicitLineMap(at: position, in: buffer) else {
             return nil
         }
-        guard let regex = Self.ghosttyImplicitLinkRegex else {
+        guard let regex = effectiveImplicitLinkRegex else {
             return nil
         }
 
@@ -5990,6 +5990,10 @@ open class Terminal {
                 continue
             }
             if suppressGhosttyLikeMatch(textRange, in: lineMap.text) {
+                continue
+            }
+            // Embedder veto (Shellcaster fork): reject a matched candidate cheaply.
+            if let validate = implicitLinkValidator, !validate(String(lineMap.text[textRange])) {
                 continue
             }
 
@@ -6098,6 +6102,30 @@ open class Terminal {
         let firstChar: Character
         let lastCol: Int
         let lastChar: Character
+    }
+
+    // MARK: - Embedder seam for implicit-link detection (Shellcaster fork)
+    //
+    // The built-in implicit detector below is a fixed Ghostty-derived regex. These two
+    // optional hooks let an embedder widen/replace what becomes a link without forking the
+    // matching logic — added for Shellcaster's GPU-terminal migration so bare relative file
+    // paths (e.g. `src/Main.swift:42`, which the default regex skips) can be recognised, with
+    // the embedder validating candidates. Both default to nil → exact upstream behaviour.
+    // Intended to be upstreamed; keep this block self-contained for an easy PR.
+
+    /// When set, this pattern REPLACES `ghosttyImplicitLinkRegex` for implicit-link detection.
+    /// Supply a superset (URLs + the paths you care about). nil → the built-in Ghostty regex.
+    public var implicitLinkPatternOverride: NSRegularExpression?
+
+    /// Optional cheap veto over a matched implicit-link candidate (the raw matched substring).
+    /// Return false to reject it. Runs per hover/probe, so keep it inexpensive — do NOT do
+    /// filesystem/process work here; resolve existence at open time instead. nil → accept all.
+    public var implicitLinkValidator: ((String) -> Bool)?
+
+    /// The regex implicit-link detection actually uses: the embedder override if present,
+    /// else the built-in Ghostty pattern.
+    var effectiveImplicitLinkRegex: NSRegularExpression? {
+        implicitLinkPatternOverride ?? Self.ghosttyImplicitLinkRegex
     }
 
     // Ghostty-style URL/path pattern adapted for ICU regex.
@@ -6366,7 +6394,7 @@ open class Terminal {
         in buffer: Buffer
     ) -> Bool
     {
-        guard let regex = Self.ghosttyImplicitLinkRegex else {
+        guard let regex = effectiveImplicitLinkRegex else {
             return false
         }
         guard upper >= 0, upper < buffer.lines.count, lower >= 0, lower < buffer.lines.count else {
